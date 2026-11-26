@@ -266,7 +266,8 @@ class GeminiTranslationModel(RealtimeModel):
     def split_on_sentence(self) -> bool:
         return self._split_on_sentence
 
-    def session(self) -> GeminiTranslationSession:  # type: ignore[override]
+    def session(self, *, turn_detection_disabled: bool = False) -> GeminiTranslationSession:  # type: ignore[override]
+        # the translate model always runs its own server-side VAD, so the flag is accepted and unused
         sess = GeminiTranslationSession(self)
         self._sessions.add(sess)
         return sess

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "livekit-plugins-gemini-translate"
-version = "1.0.0"
+version = "1.0.1"
 description = "LiveKit Agents plugin for Google Gemini Live realtime translation"
 readme = "README.md"
 license = "Apache-2.0"
@@ -32,13 +32,17 @@ classifiers = [
 ]
 
 dependencies = [
-    "livekit-agents>=1.5.4",
-    "livekit-plugins-google>=1.5.4",
-    "google-genai>=1.55",
+    # Upper bound is deliberate: the session subclass overrides private methods of the Google
+    # realtime session, and reads the stale-turn flag (_generation_completed) that only
+    # unify-apps/livekit-google-plugin carries. Bump it in the same commit as a port.
+    "livekit-agents>=1.9.0,<1.10",
+    "livekit-plugins-google>=1.9.0,<1.10",
+    "google-genai>=3.2.0",
 ]
 
 [project.urls]
-Repository = "https://github.com/heershah434/gemini-realtime-translate"
+Repository = "https://github.com/unify-apps/gemini-realtime-translate"
+Upstream = "https://github.com/heershah434/gemini-realtime-translate"
 
 [tool.hatch.build.targets.wheel]
 packages = ["livekit"]
