@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.3 — Reconnects
+
+- A reconnect no longer replays the session's transcript as text turns, which the translate models
+  reject with 1007, ending the session; the session keeps no chat history.
+- Audio queued or in flight when the connection drops is sent on the next connection, and closing
+  the session sends the audio still buffered short of a chunk.
+- `GeminiTranslationSession.input_language` is the language the model detected in the input.
+
 ## v1.0.2 — Gemini 4 Live Translate
 
 - `model` accepts `gemini-4-live-translate` as well as `gemini-3.5-live-translate-preview`, which
