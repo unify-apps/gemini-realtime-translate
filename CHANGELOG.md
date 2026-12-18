@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.2 — Gemini 4 Live Translate
+
+- `model` accepts `gemini-4-live-translate` as well as `gemini-3.5-live-translate-preview`, which
+  stays the default; any other name still falls back to the default.
+- `voice` sets a prebuilt voice for the translated speech, and `instructions` a system instruction
+  that guides the translation. Each is sent only when set.
+- On Vertex AI, `location` defaults to `global`, the only location serving the translate models.
+
 ## v1.0.1 — livekit-agents 1.9.0
 
 - `GeminiTranslationModel.session()` accepts `turn_detection_disabled`, which the agent framework
