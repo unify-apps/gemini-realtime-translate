@@ -2,7 +2,8 @@
 Gemini Live Translate integration for the LiveKit realtime translation pipeline.
 
 Exposes a `GeminiTranslationModel` / `GeminiTranslationSession` pair that wraps
-Google's dedicated speech-to-speech translation model (`gemini-3.5-live-translate-preview`)
+Google's dedicated speech-to-speech translation models (`gemini-3.5-live-translate-preview`,
+`gemini-4-live-translate`)
 on the Gemini Live API. It subclasses `livekit-plugins-google`'s realtime
 `RealtimeModel` / `RealtimeSession` so it can be used interchangeably with the
 OpenAI realtime / translate and Azure Speech translate providers.

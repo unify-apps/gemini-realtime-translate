@@ -1,7 +1,7 @@
 # livekit-plugins-gemini-translate
 
 LiveKit Agents plugin for **Google Gemini Live realtime translation**
-(`gemini-3.5-live-translate-preview`).
+(`gemini-3.5-live-translate-preview` and `gemini-4-live-translate`).
 
 It provides a `GeminiTranslationModel` / `GeminiTranslationSession` pair that
 performs speech-to-speech translation (ASR → translate → TTS) over the Gemini
@@ -38,7 +38,8 @@ model = GeminiTranslationModel(
 ```
 
 VertexAI is also supported by forwarding `vertexai=True`, `project`, `location`
-and `credentials` to the constructor.
+and `credentials` to the constructor. `location` defaults to `global`, the only
+Vertex location serving the translate models.
 
 ## Configuration
 
@@ -46,7 +47,9 @@ and `credentials` to the constructor.
 |---|---|---|
 | `target_language` | — (required) | BCP-47 code for the spoken translation output. |
 | `echo_target_language` | `True` | Echo speech already in the target language verbatim (`True`) or stay silent (`False`). |
-| `model` | `gemini-3.5-live-translate-preview` | Gemini Live translate model name. |
+| `model` | `gemini-3.5-live-translate-preview` | `gemini-3.5-live-translate-preview` or `gemini-4-live-translate`; any other name falls back to the default. |
+| `voice` | voice replication | Prebuilt voice name for the translated speech. Omitted, the model mirrors each speaker's own voice. |
+| `instructions` | none | System instruction that guides the translation (terminology, register). Sent only when set. |
 | `api_key` | `GOOGLE_API_KEY` env | Google Gemini API key (omit for VertexAI). |
 | `input_audio_transcription` | enabled | Source-language transcript config. |
 | `output_audio_transcription` | enabled | Translated transcript config. |

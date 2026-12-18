@@ -46,9 +46,12 @@ from livekit.plugins.google.realtime.realtime_api import RealtimeModel, Realtime
 
 logger = logging.getLogger(__name__)
 
-# Dedicated Gemini Live speech-to-speech translation model.
+# Dedicated Gemini Live speech-to-speech translation models.
 # https://ai.google.dev/gemini-api/docs/live-api/live-translate
 TRANSLATION_MODEL = "gemini-3.5-live-translate-preview"
+TRANSLATION_MODELS = (TRANSLATION_MODEL, "gemini-4-live-translate")
+
+DEFAULT_VERTEX_LOCATION = "global"
 
 # When the incoming speech is already in the target language, echo it verbatim
 # (True) instead of staying silent (False). Mirrors the docs default.
@@ -105,7 +108,12 @@ class GeminiTranslationModel(RealtimeModel):
             "hi", "es", "pl", "fr".
         echo_target_language (bool): If True, speech already in the target language
             is echoed back verbatim; if False the model stays silent for it.
-        model (str): Translate model name. Defaults to ``gemini-3.5-live-translate-preview``.
+        model (str): Translate model name, one of ``TRANSLATION_MODELS``. Defaults to
+            ``gemini-3.5-live-translate-preview``; any other name falls back to it.
+        voice (str): Prebuilt voice for the translated speech. Omitted, the model
+            replicates each speaker's own voice.
+        instructions (str): System instruction that guides the translation (terms,
+            register). Omitted, none is sent.
         api_key (str): Google Gemini API key (or set ``GOOGLE_API_KEY``). Not
             required when ``vertexai=True``.
         input_audio_transcription: Config for the source-language transcript.
@@ -126,7 +134,8 @@ class GeminiTranslationModel(RealtimeModel):
         context_window_compression: Optional ``ContextWindowCompressionConfig``
             passthrough.
         vertexai / project / location / credentials: VertexAI wiring, forwarded to
-            the base Google realtime model.
+            the base Google realtime model. ``location`` defaults to ``global``, the
+            only Vertex location serving the translate models.
         conn_options / http_options / api_version: forwarded to the base model.
 
     Example:
@@ -155,6 +164,8 @@ class GeminiTranslationModel(RealtimeModel):
             types.ContextWindowCompressionConfig
         ] = NOT_GIVEN,
         model: NotGivenOr[str] = NOT_GIVEN,
+        voice: str | None = None,
+        instructions: str | None = None,
         api_key: NotGivenOr[str] = NOT_GIVEN,
         input_audio_transcription: NotGivenOr[types.AudioTranscriptionConfig | None] = NOT_GIVEN,
         output_audio_transcription: NotGivenOr[types.AudioTranscriptionConfig | None] = NOT_GIVEN,
@@ -175,16 +186,15 @@ class GeminiTranslationModel(RealtimeModel):
                 "Gemini Live Translate requires google-genai>=1.55; please upgrade."
             )
 
-        # Force the translate model. Translation only works on this dedicated model,
-        # so a wrong/blank config `model` (e.g. a chat model, or the id without its
-        # required "-preview" suffix) must never be used — that produces a 1008
-        # "model not found / not supported for bidiGenerateContent" at connect time.
-        translate_model = TRANSLATION_MODEL
-        if is_given(model) and model and model != TRANSLATION_MODEL:
+        # Translation only works on the dedicated translate models, so any other
+        # `model` (a chat model, or an id missing its "-preview" suffix) falls back to
+        # the default rather than failing with a 1008 at connect time.
+        translate_model = model if is_given(model) and model in TRANSLATION_MODELS else TRANSLATION_MODEL
+        if is_given(model) and model and model not in TRANSLATION_MODELS:
             logger.warning(
-                "GeminiTranslationModel ignoring model=%r; translation requires %r",
+                "GeminiTranslationModel ignoring model=%r; translation requires one of %r",
                 model,
-                TRANSLATION_MODEL,
+                TRANSLATION_MODELS,
             )
 
         # Translate model only speaks audio; enable both transcripts by default so
@@ -234,7 +244,7 @@ class GeminiTranslationModel(RealtimeModel):
             context_window_compression=context_window_compression,
             vertexai=vertexai,
             project=project,
-            location=location,
+            location=location if is_given(location) and location else DEFAULT_VERTEX_LOCATION,
             credentials=credentials,
             conn_options=conn_options,
             http_options=http_options,
@@ -249,6 +259,8 @@ class GeminiTranslationModel(RealtimeModel):
             else DEFAULT_SEGMENT_FLUSH_DELAY
         )
         self._split_on_sentence = split_on_sentence
+        self._voice = voice or None
+        self._instructions = instructions or None
 
     @property
     def target_language(self) -> str:
@@ -266,6 +278,14 @@ class GeminiTranslationModel(RealtimeModel):
     def split_on_sentence(self) -> bool:
         return self._split_on_sentence
 
+    @property
+    def voice(self) -> str | None:
+        return self._voice
+
+    @property
+    def instructions(self) -> str | None:
+        return self._instructions
+
     def session(self, *, turn_detection_disabled: bool = False) -> GeminiTranslationSession:  # type: ignore[override]
         # the translate model always runs its own server-side VAD, so the flag is accepted and unused
         sess = GeminiTranslationSession(self)
@@ -281,10 +301,11 @@ class GeminiTranslationSession(RealtimeSession):
     resampling, reconnect/retry, and ``server_content`` decoding (translated audio,
     source + translated transcripts). The differences from the base session are:
 
-    - the connect config carries a ``translation_config`` and drops the fields the
-      translate endpoint rejects (prompt, voice/speech config, tools);
-    - the model has no prompt or tools, so instruction / chat-context / tool updates
-      are no-ops and ``generate_reply`` is disabled (translation is passive).
+    - the connect config carries a ``translation_config``, the model's own ``voice``
+      and ``instructions`` only when set, and drops the tools the translate endpoint
+      rejects;
+    - the session's instruction / chat-context / tool updates are no-ops and
+      ``generate_reply`` is disabled (translation is passive).
     """
 
     def __init__(self, realtime_model: GeminiTranslationModel) -> None:
@@ -314,6 +335,16 @@ class GeminiTranslationSession(RealtimeSession):
             output_audio_transcription=opts.output_audio_transcription,
             translation_config=translation_config,
         )
+
+        model = self._translation_model
+        if model.voice:
+            conf.speech_config = types.SpeechConfig(
+                voice_config=types.VoiceConfig(
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=model.voice)
+                )
+            )
+        if model.instructions:
+            conf.system_instruction = types.Content(parts=[types.Part(text=model.instructions)])
 
         # Optional passthroughs the translate endpoint supports.
         if self._session_resumption_handle:
@@ -406,8 +437,8 @@ class GeminiTranslationSession(RealtimeSession):
     # ------------------------------------------------------------------
 
     async def update_instructions(self, instructions: str) -> None:
-        # Kept for parity with the RealtimeSession contract but never sent — the
-        # translate model takes no system prompt.
+        # Kept for parity with the RealtimeSession contract but never sent; the
+        # model's own `instructions` is the system instruction.
         self._opts.instructions = instructions
 
     async def update_chat_ctx(self, chat_ctx: llm.ChatContext) -> None:
