@@ -28,10 +28,12 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
 from google.genai import types
+from google.genai.live import AsyncSession
 from livekit import rtc
 from livekit.agents import llm
 from livekit.agents.types import (
@@ -42,7 +44,11 @@ from livekit.agents.types import (
 )
 from livekit.agents.utils import is_given
 
-from livekit.plugins.google.realtime.realtime_api import RealtimeModel, RealtimeSession
+from livekit.plugins.google.realtime.realtime_api import (
+    INPUT_AUDIO_SAMPLE_RATE,
+    RealtimeModel,
+    RealtimeSession,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +68,7 @@ DEFAULT_ECHO_TARGET_LANGUAGE = True
 # and does not send a `turn_complete` per utterance, so — like the OpenAI/Azure
 # translate plugins — we cut segments on silence instead of on turn boundaries.
 DEFAULT_SEGMENT_FLUSH_DELAY = 0.6
+_CLOSE_DRAIN_TIMEOUT = 1.0
 
 # Sentence-ending characters used to split continuous translated speech into one
 # conversation item per sentence (Latin, Devanagari danda, CJK, Arabic, ellipsis).
@@ -315,7 +322,15 @@ class GeminiTranslationSession(RealtimeSession):
         self._segment_flush_delay = realtime_model.segment_flush_delay
         self._split_on_sentence = realtime_model.split_on_sentence
         self._segment_flush_handle: asyncio.TimerHandle | None = None
+        self._input_language: str | None = None
+        self._unsent_audio: types.LiveClientRealtimeInput | None = None
+        self._send_idle = asyncio.Event()
+        self._send_idle.set()
         super().__init__(realtime_model)
+
+    @property
+    def input_language(self) -> str | None:
+        return self._input_language
 
     # ------------------------------------------------------------------
     # Override: connect config — translate model + translation_config
@@ -371,6 +386,8 @@ class GeminiTranslationSession(RealtimeSession):
     # ------------------------------------------------------------------
 
     def _handle_server_content(self, server_content: types.LiveServerContent) -> None:
+        if (heard := server_content.input_transcription) is not None and heard.language_code:
+            self._input_language = heard.language_code
         super()._handle_server_content(server_content)
 
         gen = self._current_generation
@@ -432,6 +449,74 @@ class GeminiTranslationSession(RealtimeSession):
         self._generation_completed = True
         self._mark_current_generation_done()
 
+    def _mark_current_generation_done(self) -> None:
+        super()._mark_current_generation_done()
+        self._chat_ctx = llm.ChatContext.empty()
+
+    def _send_client_event(self, event: Any) -> None:
+        self._send_idle.clear()
+        super()._send_client_event(event)
+
+    def _mark_restart_needed(self, on_error: bool = False) -> None:
+        queued = []
+        if not self._session_should_close.is_set():
+            while not self._msg_ch.empty():
+                queued.append(self._msg_ch.recv_nowait())
+        super()._mark_restart_needed(on_error)
+        for msg in queued:
+            self._send_client_event(msg)
+
+    async def _send_task(self, session: AsyncSession) -> None:
+        try:
+            if (msg := self._unsent_audio) is not None:
+                self._unsent_audio = None
+                await self._send_or_keep(session, msg)
+            async for msg in self._msg_ch:
+                if not isinstance(msg, types.LiveClientRealtimeInput):
+                    continue
+                if self._session_should_close.is_set() or self._active_session is not session:
+                    self._unsent_audio = msg
+                    break
+                await self._send_or_keep(session, msg)
+        except Exception as e:
+            if not self._session_should_close.is_set():
+                logger.error("error in send task: %s", e, exc_info=e)
+                self._session_error = e
+                self._mark_restart_needed(on_error=True)
+
+    async def _send_or_keep(
+        self, session: AsyncSession, msg: types.LiveClientRealtimeInput
+    ) -> None:
+        try:
+            if msg.audio:
+                await session.send_realtime_input(audio=msg.audio)
+            elif msg.activity_start:
+                await session.send_realtime_input(activity_start=msg.activity_start)
+            elif msg.activity_end:
+                await session.send_realtime_input(activity_end=msg.activity_end)
+        except (Exception, asyncio.CancelledError):
+            self._unsent_audio = msg
+            raise
+        if self._msg_ch.empty():
+            self._send_idle.set()
+
+    def _flush_input_audio(self) -> None:
+        frames = []
+        if self._input_resampler is not None:
+            for f in self._input_resampler.flush():
+                frames.extend(self._bstream.write(f.data.tobytes()))
+            self._input_resampler = None
+        frames.extend(self._bstream.flush())
+        for nf in frames:
+            self._send_client_event(
+                types.LiveClientRealtimeInput(
+                    audio=types.Blob(
+                        data=nf.data.tobytes(),
+                        mime_type=f"audio/pcm;rate={INPUT_AUDIO_SAMPLE_RATE}",
+                    )
+                )
+            )
+
     # ------------------------------------------------------------------
     # Override: translation is passive — no prompt / tools / manual replies
     # ------------------------------------------------------------------
@@ -461,4 +546,8 @@ class GeminiTranslationSession(RealtimeSession):
 
     async def aclose(self) -> None:
         self._cancel_segment_flush()
+        if not self._msg_ch.closed:
+            self._flush_input_audio()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._send_idle.wait(), _CLOSE_DRAIN_TIMEOUT)
         await super().aclose()
